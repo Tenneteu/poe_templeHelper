@@ -88,11 +88,28 @@ inline Result evaluate(const Card& c,const Rules& rules,const PricesService& pri
     return {"Est. weight",rules.weights.at("Other rooms")};
 }
 inline std::string reward(std::string line){
+    std::string plain;
+    for(size_t i=0;i<line.size();++i){
+        char ch=line[i];
+        if(ch=='<' || ch=='[' || ch=='{'){
+            auto end=line.find(ch=='<'?'>':ch=='['?']':'}',i+1);
+            if(end!=std::string::npos){
+                auto token=line.substr(i+1,end-i-1);
+                auto pipe=token.rfind('|');
+                if(pipe!=std::string::npos)plain+=token.substr(pipe+1);
+                else if((ch=='[' || ch=='{') && !token.starts_with("/") && !token.starts_with("color="))plain+=token;
+                i=end;continue;
+            }
+        }
+        plain+=ch;
+    }
+    auto pos=lower(plain).find("contains ");
+    if(pos==std::string::npos)return {};
+    line=clean(plain.substr(pos));
     auto key=lower(line);
-    if(!key.starts_with("contains "))return {};
     auto sep=key.find(':');
     if(sep==std::string::npos)return {};
-    auto prefix=key.substr(0,sep);
+    auto prefix=clean(key.substr(0,sep));
     if(prefix!="contains unique item" && prefix!="contains a unique item" &&
        prefix!="contains item" && prefix!="contains currency" && prefix!="contains rune" &&
        prefix!="contains lineage support gem" && prefix!="contains a lineage support gem")return {};
@@ -127,24 +144,42 @@ inline std::vector<Card> cards(const std::vector<Text>& nodes,const Rules& rules
     for(size_t i=0;i<out.size();++i){
         auto& c=out[i];
         if(same)c.item=previous[i].item;
-        if(mouseX<0 || mouseX>480 || std::abs(mouseY-c.y)>64)continue;
-        // Match tooltip heading and hovered row before accepting a reward.
-        for(auto& title:nodes){
-            if(title.x<440 || title.x>850 || lower(title.value)!=lower(c.name) || std::abs(title.y-c.y)>190)continue;
-            for(auto& n:nodes){
-                if(n.x<440 || n.x>1160 || n.y<title.y || n.y>title.y+235)continue;
-                auto item=reward(n.value);
-                if(item==":"){
-                    item.clear();
-                    float gap=1e6f;
-                    for(auto& part:nodes){
-                        float dx=part.x-n.x-n.w;
-                        if(dx>=-8 && dx<60 && dx<gap && std::abs(part.y-n.y)<12 && part.id!=n.id &&
-                           !part.value.empty() && part.value.size()<100){item=part.value;gap=dx;}
-                    }
+        if(mouseX>=0 && (mouseX>510 || std::abs(mouseY-c.y)>76))continue;
+        for(auto& n:nodes){
+            if(n.x<335 || n.x>1330 || std::abs(n.y-c.y)>260)continue;
+            auto item=reward(n.value);
+            if(item.empty())continue;
+            bool unique=lower(n.value).find("unique")!=std::string::npos;
+            if(unique && !c.unique())continue;
+            bool title=false,other=false;
+            for(auto& t:nodes){
+                if(t.x<335 || t.x>1330 || t.y>n.y || n.y-t.y>240)continue;
+                for(auto& row:out)if(lower(t.value)==lower(row.name)){
+                    if(lower(row.name)==lower(c.name))title=true;
+                    else other=true;
                 }
-                if(!item.empty()){c.item=item;break;}
             }
+            if(other || (!title && !(unique && c.unique())))continue;
+            // Keep a lingering tooltip from moving onto another copy of this room.
+            if(std::any_of(out.begin(),out.end(),[&](auto& row){
+                return &row!=&c && lower(row.name)==lower(c.name) &&
+                    std::abs(row.y-(n.y-45))<=std::abs(c.y-(n.y-45));
+            }))continue;
+            if(item==":"){
+                item.clear();
+                float best=1e6f;
+                for(auto& part:nodes){
+                    if(part.id==n.id || part.x<335 || part.x>1330 || part.value.empty() ||
+                       part.value.size()>100 || lower(part.value).starts_with("room destabil") ||
+                       !reward(part.value).empty())continue;
+                    float dy=part.y-n.y,dx=part.x-n.x-n.w;
+                    if(!(std::abs(dy)<16 && part.x>=n.x-2 && dx<110) &&
+                       !(dy>=16 && dy<=45 && std::abs(part.x-n.x)<300))continue;
+                    float distance=std::abs(dy)*10+std::abs(dx);
+                    if(distance<best){best=distance;item=part.value;}
+                }
+            }
+            if(!item.empty()){c.item=item;break;}
         }
     }
     return out;
