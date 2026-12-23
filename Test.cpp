@@ -12,6 +12,11 @@ int main(int argc,char** argv){
         CHECK(result.item=="Demon Stitcher");
         return 0;
     }
+    CHECK(parseLines({"Contains Unique Item:", "Demon Stitcher"}).item=="Demon Stitcher");
+    CHECK(parseLines({"Ancient Reliquary Vault","Contains Unique ltem: Demon Stitcher"}).item=="Demon Stitcher");
+    CHECK(parseLines({"Contains Unique Item:", "Room Destabilises once accessible"}).item.empty());
+    CHECK(parseLines({"Unrelated words"}).item.empty());
+    CHECK(recognize({12,12,std::vector<uint8_t>(144,255)}).message=="Blank tooltip region");
     Rules rules;
     CHECK(score(0)==0 && score(.5)==50 && score(2.35)==235 && score(9.999)==999 && score(10)==1000 && score(150)==1000);
     CHECK(divine({true,200,0,0},{100,1})==2 && divine({},{})<0);
