@@ -21,7 +21,15 @@ int main(){
     nodes.push_back({9,40,1130,230,54,"Ancient Reliquary Vault"});
     auto split=cards(nodes,rules,370,696,list);
     CHECK(split.size()==6 && split[2].item=="Demon Stitcher" && split[5].item.empty());
+    auto rich=nodes;
+    rich.erase(rich.begin()+5,rich.begin()+8);
+    rich.push_back({10,486,725,620,66,"Uniques Vault Contains Unique Item: <unique>{Demon Stitcher} Room Destabilises once accessible"});
+    CHECK(cards(rich,rules,370,695,{})[2].item=="Demon Stitcher");
+    CHECK(cards(rich,rules,-1,-1,{})[2].item=="Demon Stitcher");
+    CHECK(cards(rich,rules,370,840,{})[2].item.empty());
+    CHECK(reward("Contains Unique Item: [Unique|Demon Stitcher]")=="Demon Stitcher");
     nodes[2].id=20;
+    nodes.erase(nodes.begin()+5,nodes.begin()+8);
     CHECK(cards(nodes,rules,-1,-1,split)[2].item.empty());
     HostAbi host{};host.size_bytes=sizeof(host);host.version=PLUGIN_SDK_VERSION;
     host.prices.lookup_price=[](const char* name,PriceResultAbi* out){

@@ -5,6 +5,8 @@ using namespace temple;
 namespace {
 struct Helper final:Plugin {
     Rules rules;
+    std::string lastHover="No hover recorded";
+    char manual[128]{};
     bool dirty=false,open=false;
     unsigned probe=0;
     uint64_t next=0,revision=0,expires=0,area=0,nextFallback=0;
@@ -52,10 +54,14 @@ struct Helper final:Plugin {
         auto rects=ui.ComputeScreenRects(tree);
         for(size_t i=0;i<rects.size();++i){
             auto& r=rects[i];
-            if(!r.ok || r.w<=0 || r.h<=0 || r.h>240*k || r.y<0 || r.y>1440*k ||
-               (r.x>1200*k && r.y>100*k))continue;
+            if(!r.ok || r.w<=0 || r.h<=0 || r.h>480*k || r.y<0 || r.y>1440*k ||
+               (r.x>1350*k && r.y>100*k))continue;
             auto value=clean(ui.GetText(tree[i]));
-            if(value.empty())value=clean(ui.GetStringId(tree[i]));
+            if(value.empty() || (r.x>=335*k && r.y>100*k)){
+                auto alternate=clean(ui.GetStringId(tree[i]));
+                if(value.empty() || (!alternate.empty() && !reward(alternate).empty() && reward(value).empty()))
+                    value=alternate;
+            }
             if(value.empty())continue;
             auto key=lower(value);
             if((key=="temple console" && r.y<100*k) || (key=="room cards" && r.x<340*k))heading=true;
@@ -75,6 +81,17 @@ struct Helper final:Plugin {
         next=now+150;
         current=cards(nodes,rules,x,y,current);
         status=current.empty()?"Console detected, no card labels found":std::to_string(current.size())+" cards detected";
+        if(!ctx()->Game.IsMenuVisible()){
+            for(auto& c:current)if(x>=0 && x<=510 && std::abs(c.y-y)<=76 && c.unique()){
+                int nearby=0,lines=0;
+                for(auto& n:nodes)if(n.x>=335 && std::abs(n.y-c.y)<=260){
+                    ++nearby;
+                    if(!reward(n.value).empty())++lines;
+                }
+                lastHover=c.name+" | Nearby labels "+std::to_string(nearby)+" | Reward lines "+
+                    std::to_string(lines)+" | "+(c.item.empty()?"No item matched":c.item);
+            }
+        }
         auto rev=ctx()->Prices.GetRevision();
         if(rev!=revision || now>=expires){quotes.clear();revision=rev;expires=now+5000;}
         results.clear();
@@ -133,6 +150,13 @@ struct Helper final:Plugin {
         ImGui::Text("Last scan   %s",status.c_str());
         for(size_t i=0;i<results.size();++i)
             ImGui::Text("%s   %s   %s",current[i].name.c_str(),current[i].item.c_str(),format(results[i]).c_str());
+        ImGui::TextWrapped("Last vault hover   %s",lastHover.c_str());
+        if(ImGui::InputText("Manual price check",manual,sizeof(manual)))quotes.clear();
+        if(auto name=clean(manual);!name.empty()){
+            auto [it,added]=quotes.try_emplace(name);
+            if(added)it->second=evaluate({0,0,0,"",name},rules,ctx()->Prices);
+            ImGui::TextUnformatted(format(it->second).c_str());
+        }
         if(ImGui::CollapsingHeader("Room weights without a named reward")){
             ImGui::TextWrapped("These are personal priorities. They do not predict sale value or account for placement.");
             if(ImGui::Button("Reset weights")){rules.weights=Rules{}.weights;dirty=true;}
@@ -145,4 +169,4 @@ struct Helper final:Plugin {
 }
 extern "C" PLUGIN_API Plugin* CreatePlugin(){return new Helper;}
 extern "C" PLUGIN_API void DestroyPlugin(Plugin* p){delete p;}
-POEFIXER_PLUGIN_INFO("poe_templeHelper","Temple Helper","0.1.0","Tenneteu","Show room weights and named reward prices on Temple Console cards.")
+POEFIXER_PLUGIN_INFO("poe_templeHelper","Temple Helper","0.1.1","Tenneteu","Show room weights and named reward prices on Temple Console cards.")
