@@ -7,6 +7,29 @@ namespace {
 struct Helper final:Plugin {
     Rules rules;
     bool useOcr=false;
+    int attempts=0,dx=0,dy=0;
+    Pixels preview{};
+    std::string captureSource;
+    void drawPreview(){
+        if(preview.data.empty() || !ImGui::CollapsingHeader("Last tooltip crop"))return;
+        ImGui::TextWrapped("%s. Held in memory until the console closes.",captureSource.c_str());
+        auto dl=ImGui::GetWindowDrawList();
+        auto p=ImGui::GetCursorScreenPos();
+        constexpr int w=331,h=119;
+        ImGui::Dummy({w,h});
+        dl->AddRectFilled(p,{p.x+w,p.y+h},IM_COL32_WHITE);
+        for(int j=0;j<h;++j){
+            int start=-1;
+            for(int i=0;i<=w;++i){
+                bool ink=i<w && preview.data[(j*preview.height/h)*preview.width+i*preview.width/w]<155;
+                if(ink && start<0)start=i;
+                if(!ink && start>=0){
+                    dl->AddRectFilled({p.x+start,p.y+j},{p.x+i,p.y+j+1},IM_COL32_BLACK);
+                    start=-1;
+                }
+            }
+        }
+    }
     ID hovering=0;
     uint64_t due=0;
     std::future<Reading> pending;
@@ -18,7 +41,8 @@ struct Helper final:Plugin {
     }
     void fallback(Card& c,float k,uint64_t now){
         if(hovering!=c.id){
-            resetHover();hovering=c.id;due=now+300;
+            resetHover();hovering=c.id;due=now+400;
+            attempts=0;preview={};
             ocrStatus="Waiting for tooltip";
         }
         if(pending.valid()){
@@ -26,10 +50,18 @@ struct Helper final:Plugin {
             auto result=pending.get();
             ocrStatus=result.message;
             c.item=result.item;
-            due=now+1200;
-        }else if(now>=due){
-            auto image=tooltipCrop(ctx()->Game.GetGameWindow(),k,c.y);
-            due=now+1200;
+            due=now+400;
+        }else if(now>=due && attempts<3){
+            auto game=ctx()->Game.GetGameWindow();
+            bool screen=++attempts>1;
+            auto image=tooltipCrop(game,k,c.y,screen,dx,dy);
+            if(screen && image.data.empty()){
+                screen=false;
+                image=tooltipCrop(game,k,c.y,false,dx,dy);
+            }
+            captureSource=screen?"Foreground screen region":"Game window region";
+            preview=image;
+            due=now+400;
             if(image.data.empty()){ocrStatus="Tooltip region unavailable";return;}
             try{
                 pending=std::async(std::launch::async,recognize,std::move(image));
@@ -52,7 +84,9 @@ struct Helper final:Plugin {
         if(!DirectoryPath().empty()){
             std::ifstream in(DirectoryPath()/"weights.ini");
             rules.read(in);
-            std::ifstream(DirectoryPath()/"ocr.ini")>>useOcr;
+            std::ifstream prefs(DirectoryPath()/"ocr.ini");
+            prefs>>useOcr>>dx>>dy;
+            dx=std::clamp(dx,-125,300);dy=std::clamp(dy,-200,200);
         }
         next=0;
     }
@@ -61,10 +95,10 @@ struct Helper final:Plugin {
         std::ofstream out(DirectoryPath()/"weights.ini");
         rules.save(out);out.close();
         std::ofstream pref(DirectoryPath()/"ocr.ini");
-        pref<<useOcr;pref.close();dirty=!out || !pref;
+        pref<<useOcr<<' '<<dx<<' '<<dy;pref.close();dirty=!out || !pref;
     }
     void clear(){
-        resetHover();open=false;current.clear();results.clear();quotes.clear();
+        resetHover();preview={};open=false;current.clear();results.clear();quotes.clear();
     }
     void OnDisable()override{clear();SaveSettings();}
     bool console(){
@@ -194,7 +228,7 @@ struct Helper final:Plugin {
             auto& r=results[i];
             auto label=format(r);
             if(current[i].id==hovering && current[i].item.empty())
-                label=pending.valid() || ocrStatus=="Waiting for tooltip"?"Reading tooltip...":"Retrying tooltip...";
+                label=attempts>=3 && !pending.valid()?"OCR stopped - see settings":pending.valid() || ocrStatus=="Waiting for tooltip"?"Reading tooltip...":"Retrying tooltip...";
             float size=std::max(11.f,18*k);
             auto font=ImGui::GetFont();
             auto dim=font->CalcTextSizeA(size,10000,0,label.c_str());
@@ -216,7 +250,13 @@ struct Helper final:Plugin {
             ImGui::Text("%s   %s   %s",current[i].name.c_str(),current[i].item.c_str(),format(results[i]).c_str());
         dirty|=ImGui::Checkbox("Read vault tooltip with Windows OCR",&useOcr);
         ImGui::TextWrapped("If the game supplies no reward text, hold the pointer over the vault for a second. Only the tooltip region is read locally. No image is saved or sent.");
-        if(useOcr && !ocrStatus.empty())ImGui::TextWrapped("%s",ocrStatus.c_str());
+        if(useOcr){
+            ImGui::TextWrapped("After a miss, retries use the same area on the foreground screen. Move off and back to retry after three attempts.");
+            dirty|=ImGui::SliderInt("Tooltip X adjustment",&dx,-125,300,"%d px",ImGuiSliderFlags_AlwaysClamp);
+            dirty|=ImGui::SliderInt("Tooltip Y adjustment",&dy,-200,200,"%d px",ImGuiSliderFlags_AlwaysClamp);
+            if(!ocrStatus.empty())ImGui::TextWrapped("%s",ocrStatus.c_str());
+            drawPreview();
+        }else preview={};
         ImGui::TextWrapped("Last vault hover   %s",lastHover.c_str());
         if(ImGui::InputText("Manual price check",manual,sizeof(manual)))quotes.clear();
         if(auto name=clean(manual);!name.empty()){
@@ -236,4 +276,4 @@ struct Helper final:Plugin {
 }
 extern "C" PLUGIN_API Plugin* CreatePlugin(){return new Helper;}
 extern "C" PLUGIN_API void DestroyPlugin(Plugin* p){delete p;}
-POEFIXER_PLUGIN_INFO("poe_templeHelper","Temple Helper","0.1.2","Tenneteu","Show room weights and named reward prices on Temple Console cards.")
+POEFIXER_PLUGIN_INFO("poe_templeHelper","Temple Helper","0.1.3","Tenneteu","Show room weights and named reward prices on Temple Console cards.")
