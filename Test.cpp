@@ -2,7 +2,16 @@
 #include <iostream>
 #include <sstream>
 #define CHECK(x) if(!(x)){std::cerr<<"Failed line "<<__LINE__<<" "<<#x<<"\n";return 1;}
-int main(){
+int main(int argc,char** argv){
+    if(argc==2){
+        Pixels sample{662,238,std::vector<uint8_t>(662*238)};
+        std::ifstream input(argv[1],std::ios::binary);
+        CHECK(input.read(reinterpret_cast<char*>(sample.data.data()),sample.data.size()));
+        auto result=std::async(std::launch::async,recognize,std::move(sample)).get();
+        std::cout<<result.message<<std::endl;
+        CHECK(result.item=="Demon Stitcher");
+        return 0;
+    }
     Rules rules;
     CHECK(score(0)==0 && score(.5)==50 && score(2.35)==235 && score(9.999)==999 && score(10)==1000 && score(150)==1000);
     CHECK(divine({true,200,0,0},{100,1})==2 && divine({},{})<0);
@@ -55,9 +64,10 @@ int main(){
         if(buf && cap>strlen(text))strcpy_s(buf,cap,text);
         return strlen(text)+1;
     };
+    static bool rectMissing=false;
     host.compute_screen_rects=[](const uintptr_t* ids,int count,PsdkScreenRectAbi* rect){
         for(int i=0;i<count;++i){
-            auto id=ids[i];auto& r=rect[i];r.ok=id!=1;r.w=210;r.h=26;
+            auto id=ids[i];auto& r=rect[i];r.ok=id!=1 && !(rectMissing && id==5);r.w=210;r.h=26;
             r.x=id==2?1600:id==3?55:520;r.y=id==2?20:id==3?680:id==4?630:730;
         }
         return count;
@@ -67,7 +77,11 @@ int main(){
     CHECK(plugin.open && plugin.results.size()==1 && plugin.results[0].weight==325);
     plugin.scan(300,1,-1,-1);
     CHECK(plugin.open && plugin.results[0].weight==325);
-    showing=false;plugin.scan(500,1,-1,-1);
+    plugin.clear();
+    rectMissing=true;
+    plugin.scan(2400,1,375,695);
+    CHECK(plugin.open && plugin.results[0].weight==325);
+    showing=false;plugin.scan(2500,1,-1,-1);
     CHECK(!plugin.open && plugin.current.empty() && plugin.results.empty());
     auto dll=LoadLibraryW(L"poe_templeHelper.dll");CHECK(dll && GetProcAddress(dll,"CreatePlugin"));
     FreeLibrary(dll);

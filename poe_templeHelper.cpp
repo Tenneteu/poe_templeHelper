@@ -1,10 +1,42 @@
 #include "Temple.h"
+#include "Tooltip.h"
 #include "imgui/imgui.h"
 #pragma comment(lib,"user32.lib")
 using namespace temple;
 namespace {
 struct Helper final:Plugin {
     Rules rules;
+    bool useOcr=false;
+    ID hovering=0;
+    uint64_t due=0;
+    std::future<Reading> pending;
+    std::string ocrStatus;
+    void resetHover(){
+        hovering=0;
+        if(pending.valid())pending.wait();
+        pending={};
+    }
+    void fallback(Card& c,float k,uint64_t now){
+        if(hovering!=c.id){
+            resetHover();hovering=c.id;due=now+300;
+            ocrStatus="Waiting for tooltip";
+        }
+        if(pending.valid()){
+            if(pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            auto result=pending.get();
+            ocrStatus=result.message;
+            c.item=result.item;
+            due=now+1200;
+        }else if(now>=due){
+            auto image=tooltipCrop(ctx()->Game.GetGameWindow(),k,c.y);
+            due=now+1200;
+            if(image.data.empty()){ocrStatus="Tooltip region unavailable";return;}
+            try{
+                pending=std::async(std::launch::async,recognize,std::move(image));
+                ocrStatus="Reading tooltip";
+            }catch(...){ocrStatus="Cannot start Windows OCR";}
+        }
+    }
     std::string lastHover="No hover recorded";
     char manual[128]{};
     bool dirty=false,open=false;
@@ -20,16 +52,19 @@ struct Helper final:Plugin {
         if(!DirectoryPath().empty()){
             std::ifstream in(DirectoryPath()/"weights.ini");
             rules.read(in);
+            std::ifstream(DirectoryPath()/"ocr.ini")>>useOcr;
         }
         next=0;
     }
     void SaveSettings()override{
         if(!dirty || DirectoryPath().empty())return;
         std::ofstream out(DirectoryPath()/"weights.ini");
-        rules.save(out);out.close();dirty=!out;
+        rules.save(out);out.close();
+        std::ofstream pref(DirectoryPath()/"ocr.ini");
+        pref<<useOcr;pref.close();dirty=!out || !pref;
     }
     void clear(){
-        open=false;current.clear();results.clear();quotes.clear();
+        resetHover();open=false;current.clear();results.clear();quotes.clear();
     }
     void OnDisable()override{clear();SaveSettings();}
     bool console(){
@@ -51,11 +86,26 @@ struct Helper final:Plugin {
         for(size_t i=0;i<tree.size() && tree.size()<3500;i++)
             for(auto child:ui.GetChildren(tree[i]))add(child);
         std::vector<Text> out;
+        unplaced.clear();
+        bool ambiguous=false;
         auto rects=ui.ComputeScreenRects(tree);
         for(size_t i=0;i<rects.size();++i){
             auto& r=rects[i];
             if(!r.ok || r.w<=0 || r.h<=0 || r.h>480*k || r.y<0 || r.y>1440*k ||
-               (r.x>1350*k && r.y>100*k))continue;
+               (r.x>1350*k && r.y>100*k)){
+                if(open || heading){
+                    auto inspect=[&](std::string value){
+                        if(value.empty() || lower(value).find("unique")==std::string::npos)return;
+                        auto name=reward(clean(value));
+                        if(name.empty() || name==":")return;
+                        if(!unplaced.empty() && name!=unplaced)ambiguous=true;
+                        unplaced=name;
+                    };
+                    inspect(ui.GetText(tree[i]));
+                    inspect(ui.GetStringId(tree[i]));
+                }
+                continue;
+            }
             auto value=clean(ui.GetText(tree[i]));
             if(value.empty() || (r.x>=335*k && r.y>100*k)){
                 auto alternate=clean(ui.GetStringId(tree[i]));
@@ -67,8 +117,12 @@ struct Helper final:Plugin {
             if((key=="temple console" && r.y<100*k) || (key=="room cards" && r.x<340*k))heading=true;
             out.push_back({tree[i],r.x/k,r.y/k,r.w/k,r.h/k,value});
         }
+        if(ambiguous)unplaced.clear();
         return out;
     }
+    // Some tooltip leaves have no usable rectangle. Only trust a single
+    // explicit unique reward when there is just one possible vault.
+    std::string unplaced;
     void scan(uint64_t now,float k,float x,float y){
         bool heading=console();
         if(!heading && !open && now<nextFallback){
@@ -81,8 +135,15 @@ struct Helper final:Plugin {
         next=now+150;
         current=cards(nodes,rules,x,y,current);
         status=current.empty()?"Console detected, no card labels found":std::to_string(current.size())+" cards detected";
+        bool reading=false;
         if(!ctx()->Game.IsMenuVisible()){
-            for(auto& c:current)if(x>=0 && x<=510 && std::abs(c.y-y)<=76 && c.unique()){
+            for(auto& c:current)if(x>=0 && x<=510 && std::abs(c.y-y)<=65 && c.unique()){
+                if(c.item.empty() && !unplaced.empty() &&
+                   std::count_if(current.begin(),current.end(),[](auto& row){return row.unique();})==1)
+                    c.item=unplaced;
+                if(c.item.empty() && useOcr){
+                    reading=true;fallback(c,k,now);
+                }
                 int nearby=0,lines=0;
                 for(auto& n:nodes)if(n.x>=335 && std::abs(n.y-c.y)<=260){
                     ++nearby;
@@ -92,6 +153,7 @@ struct Helper final:Plugin {
                     std::to_string(lines)+" | "+(c.item.empty()?"No item matched":c.item);
             }
         }
+        if(!reading && hovering)resetHover();
         auto rev=ctx()->Prices.GetRevision();
         if(rev!=revision || now>=expires){quotes.clear();revision=rev;expires=now+5000;}
         results.clear();
@@ -131,6 +193,8 @@ struct Helper final:Plugin {
         for(size_t i=0;i<results.size();++i){
             auto& r=results[i];
             auto label=format(r);
+            if(current[i].id==hovering && current[i].item.empty())
+                label=pending.valid() || ocrStatus=="Waiting for tooltip"?"Reading tooltip...":"Retrying tooltip...";
             float size=std::max(11.f,18*k);
             auto font=ImGui::GetFont();
             auto dim=font->CalcTextSizeA(size,10000,0,label.c_str());
@@ -150,6 +214,9 @@ struct Helper final:Plugin {
         ImGui::Text("Last scan   %s",status.c_str());
         for(size_t i=0;i<results.size();++i)
             ImGui::Text("%s   %s   %s",current[i].name.c_str(),current[i].item.c_str(),format(results[i]).c_str());
+        dirty|=ImGui::Checkbox("Read vault tooltip with Windows OCR",&useOcr);
+        ImGui::TextWrapped("If the game supplies no reward text, hold the pointer over the vault for a second. Only the tooltip region is read locally. No image is saved or sent.");
+        if(useOcr && !ocrStatus.empty())ImGui::TextWrapped("%s",ocrStatus.c_str());
         ImGui::TextWrapped("Last vault hover   %s",lastHover.c_str());
         if(ImGui::InputText("Manual price check",manual,sizeof(manual)))quotes.clear();
         if(auto name=clean(manual);!name.empty()){
@@ -169,4 +236,4 @@ struct Helper final:Plugin {
 }
 extern "C" PLUGIN_API Plugin* CreatePlugin(){return new Helper;}
 extern "C" PLUGIN_API void DestroyPlugin(Plugin* p){delete p;}
-POEFIXER_PLUGIN_INFO("poe_templeHelper","Temple Helper","0.1.1","Tenneteu","Show room weights and named reward prices on Temple Console cards.")
+POEFIXER_PLUGIN_INFO("poe_templeHelper","Temple Helper","0.1.2","Tenneteu","Show room weights and named reward prices on Temple Console cards.")
