@@ -2,6 +2,8 @@
 
 A read-only POEFixer overlay for the English Temple Console. Open Room Cards and hover a named reward, such as the unique in Ancient Reliquary Vault. Look below the card name in the left column. The overlay never moves the mouse, places rooms or trades.
 
+![Simulated demo: weights on the room cards, prices for the uniques in two vaults, and a changed room weight](docs/temple.gif)
+
 - A confirmed reward shows its POEFixer price in Divine Orbs and a weight out of 1,000. Each Divine adds 100 points, rounded to the nearest point and capped at 999 until the price reaches 10 Divines. Prices at or above 10 receive 1,000.
 - The plugin looks up the reward by name. When necessary it converts Chaos or Exalted values using POEFixer rates. A missing quote shows **Price unavailable**. The quote is a reference price and cannot account for specific rolls.
 - The unique vault prompts for hover until the console exposes its item. A revealed reward stays with its card while the same list remains visible. A list change or closing the console clears the association.
